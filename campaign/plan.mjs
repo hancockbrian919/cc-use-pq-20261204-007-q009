@@ -1,4 +1,5 @@
 import { releaseAvailable, releaseOf } from '../catalog/releases.mjs';
+import { workQualityBasis } from '../observations/quality.mjs';
 import { digest, ensure, fields, indexed, int, names, own, phrase, stamp, time } from '../protocol/value.mjs';
 import { stationOf } from '../stations/slots.mjs';
 import { permit, poolOf } from '../trust/scope.mjs';
@@ -7,6 +8,34 @@ const maxWindow = 24 * 3600000;
 
 export function planOf(state, id) {
   return indexed(state.plans, id, 'plan', '工作单');
+}
+
+// 扩面决定可能因已登记的干扰而被暂停；暂停是可追溯、可重新核准的，不删除原扩面事实。
+export function expansionUsable(plan) {
+  return Boolean(plan.expansion) &&
+    !(plan.expansion.suspensions ?? []).some((item) => item.status === 'active');
+}
+
+export function activeSuspension(plan, interferenceId = null) {
+  return (plan.expansion?.suspensions ?? [])
+    .find((item) => item.status === 'active' && (interferenceId === null || item.interference === interferenceId)) ?? null;
+}
+
+export function suspendExpansion(plan, suspension) {
+  if (!plan.expansion) return false;
+  plan.expansion.suspensions ??= [];
+  if (plan.expansion.suspensions.some((item) =>
+    item.interference === suspension.interference && item.status === 'active')) return false;
+  plan.expansion.suspensions.push(suspension);
+  return true;
+}
+
+export function resolveSuspension(plan, interferenceId, resolution) {
+  const suspension = activeSuspension(plan, interferenceId);
+  if (!suspension) return null;
+  suspension.status = 'reapproved';
+  suspension.resolution = resolution;
+  return suspension;
 }
 
 function proposal(state, raw, now) {
@@ -76,14 +105,27 @@ export function expandPlan(state, actor, raw, ctx) {
   ensure(totals.passed >= plan.minimum && !totals.failed &&
     !plan.pilots.some((id) => ['staged', 'trial'].includes(own(plan.progress, id)?.status)),
   'expansion_evidence', '试点未达到门槛、存在失败或有未结试点');
-  plan.expansion = { actor, at: ctx.now, pilots: totals, note: phrase(raw.note) };
+  // 扩面只数确认过的试点还不够：每个计入门槛的已确认试点，其时延/丢失通道都必须有
+  // 未受已登记干扰影响的有效质量依据（原回证或针对原配置的已确认补测）。
+  for (const id of plan.pilots) {
+    const work = own(plan.progress, id);
+    if (work?.status !== 'confirmed') continue;
+    const basis = workQualityBasis(state, plan, id, work);
+    ensure(basis.complete, 'quality_basis',
+      `试点 ${id} 的 ${basis.missing.join('/')} 通道缺少未受干扰的有效质量依据，须先补测并重新核准`);
+  }
+  plan.expansion = { actor, at: ctx.now, pilots: totals, note: phrase(raw.note), suspensions: [] };
   return { id: plan.id, state: 'expanded', totals };
 }
 
 export function slotEntitlement(state, plan, station, now) {
   ensure(planLive(state, plan, now) && station.pool === plan.pool && station.family === releaseOf(state, plan.release).family &&
     plan.cohort.includes(station.id), 'plan_scope', '此台架当前不在批准范围内');
-  ensure(plan.pilots.includes(station.id) || plan.expansion, 'pilot_only', '非试点台架应等待独立扩面');
+  const isPilot = plan.pilots.includes(station.id);
+  if (!isPilot) {
+    ensure(plan.expansion, 'pilot_only', '非试点台架应等待独立扩面');
+    ensure(expansionUsable(plan), 'expansion_suspended', '扩面决定已因干扰暂停，须完成补测并重新核准');
+  }
   ensure(!own(plan.progress, station.id), 'plan_station_used', '此工作单的台架已有办理事实');
   const occupied = Object.values(state.stations).filter((item) => item.pool === plan.pool && item.reservation);
   ensure(occupied.length < poolOf(state, plan.pool).trialLimit &&

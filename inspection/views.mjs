@@ -1,6 +1,7 @@
-import { pilotTally, planLive, planOf, slotEntitlement } from '../campaign/plan.mjs';
+import { pilotTally, planLive, planOf, slotEntitlement, expansionUsable } from '../campaign/plan.mjs';
 import { releaseAvailable, releaseOf } from '../catalog/releases.mjs';
 import { observationStatus } from '../observations/receipt.mjs';
+import { findInterferenceMatches, interferenceAt, workQualityBasis } from '../observations/quality.mjs';
 import { ensure, fields, named, option, own, page, stamp, time } from '../protocol/value.mjs';
 import { authenticate } from '../protocol/signature.mjs';
 import { availableSlot, stableSlot, stationKeyUsable, stationOf } from '../stations/slots.mjs';
@@ -38,14 +39,16 @@ function status(state, plan, at) {
   if (at >= plan.ends) return 'elapsed';
   if (!plan.approval) return 'proposed';
   if (!planLive(state, plan, at)) return at < plan.starts ? 'scheduled' : 'unavailable';
+  if (plan.expansion && !expansionUsable(plan)) return 'expansion-suspended';
   return plan.expansion ? 'expanded' : 'pilot';
 }
 
-function stationProgress(progress) {
+function stationProgress(state, stationId, progress) {
   if (!progress) return null;
   const { samples, ...detail } = progress;
   return { ...detail, observations: Object.values(samples ?? {}).map((sample) => ({
     channel: sample.channel, passed: sample.passed, observed: sample.observed, received: sample.received, key: sample.key,
+    taintedBy: interferenceAt(state, stationId, sample.channel, sample.observed)?.id ?? null,
   })) };
 }
 
@@ -54,7 +57,7 @@ function planView(state, actor, raw, at) {
   const plan = planOf(state, raw.plan);
   scope(state, actor, plan.pool);
   const rows = plan.cohort.map((id) => ({
-    id, pilot: plan.pilots.includes(id), progress: stationProgress(own(plan.progress, id)),
+    id, pilot: plan.pilots.includes(id), progress: stationProgress(state, id, own(plan.progress, id)),
   }));
   return { id: plan.id, pool: plan.pool, release: plan.release, status: status(state, plan, at),
     starts: plan.starts, ends: plan.ends, approval: plan.approval, expansion: plan.expansion, freeze: plan.freeze,
@@ -120,7 +123,7 @@ function plansView(state, actor, raw, at) {
   const pool = poolOf(state, raw.pool);
   scope(state, actor, pool.id);
   const wanted = raw.status === undefined ? null :
-    option(raw.status, ['proposed', 'scheduled', 'unavailable', 'pilot', 'expanded', 'elapsed', 'frozen']);
+    option(raw.status, ['proposed', 'scheduled', 'unavailable', 'pilot', 'expanded', 'expansion-suspended', 'elapsed', 'frozen']);
   const rows = Object.values(state.plans).filter((row) => row.pool === pool.id).map((row) => ({
     id: row.id, release: row.release, starts: row.starts, ends: row.ends, owner: row.owner,
     state: status(state, row, at), totals: pilotTally(row),
@@ -141,10 +144,88 @@ function isolationView(state, actor, raw) {
   return { station: station.id, current: station.isolation, ...page(entries, raw) };
 }
 
+function interferenceSummary(state, record) {
+  const matches = findInterferenceMatches(state, record);
+  const supplements = Object.values(state.supplements ?? {})
+    .filter((sup) => sup.interference === record.id)
+    .map((sup) => ({ id: sup.id, plan: sup.plan, station: sup.station, channels: sup.channels,
+      status: sup.status, confirmed: sup.confirmation?.at ?? null, proof: sup.confirmation?.proof ?? null }));
+  const suspensions = Object.values(state.plans)
+    .flatMap((plan) => (plan.expansion?.suspensions ?? [])
+      .filter((item) => item.interference === record.id)
+      .map((item) => ({ plan: plan.id, status: item.status, actor: item.actor, at: item.at,
+        resolution: item.resolution ? { actor: item.resolution.actor, at: item.resolution.at } : null })));
+  return { ...record, matchedCount: matches.length, matches, supplements, suspensions };
+}
+
+function interferencesView(state, actor, raw) {
+  fields(raw, [], ['pool', 'station', 'limit', 'after']);
+  let records = Object.values(state.interferences ?? {});
+  if (raw.station !== undefined) {
+    const station = stationOf(state, raw.station);
+    scope(state, actor, station.pool);
+    records = records.filter((row) => row.station === station.id);
+  } else if (raw.pool !== undefined) {
+    const pool = poolOf(state, raw.pool);
+    scope(state, actor, pool.id);
+    records = records.filter((row) => row.pool === pool.id);
+  } else {
+    ensure(actorOf(state, actor).roles.includes('auditor'), 'scope', '请指定班组或台架，或使用审计人员查询全部干扰记录');
+  }
+  const rows = records.map((record) => {
+    const { matches, supplements, suspensions, ...summary } = interferenceSummary(state, record);
+    return { ...summary, matchedCount: matches.length,
+      supplementCount: supplements.length,
+      unresolved: suspensions.some((item) => item.status === 'active') };
+  });
+  return { ...page(rows, raw) };
+}
+
+function interferenceViewDetail(state, actor, raw) {
+  fields(raw, ['id']);
+  const record = own(state.interferences, named(raw.id));
+  ensure(record, 'interference_unknown', '干扰记录不存在');
+  scope(state, actor, record.pool);
+  return interferenceSummary(state, record);
+}
+
+function qualityBasisView(state, actor, raw) {
+  fields(raw, ['plan', 'station']);
+  const plan = planOf(state, raw.plan);
+  const station = stationOf(state, raw.station);
+  scope(state, actor, plan.pool);
+  scope(state, actor, station.pool);
+  const work = own(plan.progress, station.id);
+  ensure(work, 'plan_station_used', '此工作单台架尚无办理事实');
+  const basis = workQualityBasis(state, plan, station.id, work);
+  const supplements = (work.supplements ?? []).map((item) => ({ ...item }));
+  return { plan: plan.id, station: station.id, status: work.status, trial: work.trial,
+    confirmedBy: work.confirmedBy ?? null, confirmed: work.confirmed ?? null,
+    originalProof: work.proof ?? null, supplements, ...basis };
+}
+
+function supplementView(state, actor, raw) {
+  fields(raw, ['id']);
+  const supplement = own(state.supplements ?? {}, named(raw.id));
+  ensure(supplement, 'supplement_unknown', '补测轮次不存在');
+  scope(state, actor, supplement.pool);
+  const { samples, ...detail } = supplement;
+  return { ...detail,
+    observations: Object.values(samples).map((sample) => ({
+      channel: sample.channel, passed: sample.passed, observed: sample.observed, received: sample.received,
+      value: sample.evidence.value, key: sample.key,
+      taintedBy: interferenceAt(state, supplement.station, sample.channel, sample.observed)?.id ?? null,
+    })) };
+}
+
 const views = {
   station: stationView, plan: planView, plans: plansView, 'pool-load': loadView,
   'slot-custody': slotCustody, 'station-isolations': isolationView, 'trial-proof': proofView, 'preview-impact': previewImpact,
   eligibility: eligible, 'release-evidence': releaseEvidence,
+  interferences: interferencesView, interference: interferenceViewDetail,
+  'interference-detail': interferenceViewDetail,
+  'quality-basis': qualityBasisView, 'evidence-basis': qualityBasisView,
+  supplement: supplementView, retest: supplementView,
 };
 
 export function query(state, actor, document, current) {

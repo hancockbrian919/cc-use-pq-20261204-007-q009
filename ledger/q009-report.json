@@ -1,0 +1,106 @@
+{
+  "task": "q009 共享通信布置干扰台账",
+  "generatedAt": "2026-12-04T20:51:29.892Z",
+  "ledgerDir": "/workspace/ledger",
+  "scenarios": {
+    "main": {
+      "db": "/workspace/ledger/q009-main.sqlite",
+      "audit": {
+        "seq": 50,
+        "hash": "7b4a0fef479f60d554fd5bcb5f6a4a9dedaa3a4f6ff54cbcc36155755c852242",
+        "status": "verified"
+      },
+      "inspect": "consistent",
+      "interference": {
+        "id": "int-east-q009",
+        "station": "bench-a",
+        "channels": [
+          "latency",
+          "loss"
+        ],
+        "interval": {
+          "from": 1796356822000,
+          "to": 1796356824000
+        },
+        "matched": [
+          {
+            "channel": "latency",
+            "observed": 1796356822000,
+            "value": 17
+          },
+          {
+            "channel": "loss",
+            "observed": 1796356823000,
+            "value": 1
+          }
+        ]
+      },
+      "work": {
+        "id": "work",
+        "suspendedAt": 50,
+        "reapprovedAt": 58,
+        "finalStatus": "expanded",
+        "winddown": {
+          "bench-b": "cancelled",
+          "bench-c": "rolled-back"
+        },
+        "newBenchConfirmed": {
+          "id": "bench-d",
+          "plan": "work",
+          "boot": "b",
+          "floor": 3,
+          "proof": "c4de0c9e404d5eac51670ee093a9284bcc64456e0751a1b9eb236bafe211884a"
+        }
+      },
+      "unrelatedWest": {
+        "id": "west-work",
+        "status": "expanded",
+        "confirmedFloor": 3,
+        "interferences": 0
+      },
+      "evidence": {
+        "originalProofPreserved": true,
+        "originalTrialVerified": true,
+        "basisBeforeComplete": false,
+        "basisAfterComplete": true
+      }
+    },
+    "delayedArrival": {
+      "db": "/workspace/ledger/q009-delayed.sqlite",
+      "audit": {
+        "seq": 22,
+        "hash": "8d7e6d0cdf91e0f839f61449c0fe2de90f7d0892475bff349cc7e54d04c07e80",
+        "status": "verified"
+      },
+      "delayedObservation": {
+        "request": "obs-d-latency-late",
+        "receivedAt": "2026-12-04T04:00:31.000Z",
+        "observedAt": "2026-12-04T04:00:22.000Z",
+        "taintedBy": "int-delay-q009"
+      },
+      "firstExpansionBlocked": "quality_basis",
+      "afterSupplement": "expanded",
+      "originalProofVerified": true
+    },
+    "quarantine": {
+      "db": "/workspace/ledger/q009-quarantine.sqlite",
+      "audit": {
+        "seq": 23,
+        "hash": "311c7c2cb5564f0cea51ce32992750a6989e5dc3f363166a7d4be61dca6385c3",
+        "status": "verified"
+      },
+      "quarantine": {
+        "release": "rel-q009",
+        "at": "2026-12-04T04:01:00.000Z"
+      },
+      "reapprovalRejected": "plan_release",
+      "newSupplementRejected": "supplement_position",
+      "historicalEvidence": {
+        "verified": true,
+        "eligible": false,
+        "trialProofVerified": true
+      },
+      "stationBootAfterQuarantine": "a"
+    }
+  }
+}

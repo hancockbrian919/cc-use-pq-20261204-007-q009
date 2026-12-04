@@ -1,7 +1,8 @@
 import { releaseAvailable } from '../catalog/releases.mjs';
+import { interferenceAt, qualityChannels } from '../observations/quality.mjs';
 import { availableSlot } from '../stations/slots.mjs';
 import { own, stamp } from '../protocol/value.mjs';
-import { permit } from '../trust/scope.mjs';
+import { hasRole, permit } from '../trust/scope.mjs';
 import { floorHistory } from './custody.mjs';
 
 function stationIssues(state, station, expectedFloor, issue) {
@@ -75,6 +76,62 @@ function planIssues(state, plan, issue) {
   }
 }
 
+function interferenceIssues(state, issue) {
+  for (const record of Object.values(state.interferences ?? {})) {
+    const station = own(state.stations, record.station);
+    if (!station || record.pool !== station.pool || record.family !== station.family) {
+      issue(record.id)('interference_scope');
+    }
+    const channels = Array.isArray(record.channels) ? record.channels : [];
+    if (channels.length < 1 || channels.length > qualityChannels.length ||
+      channels.some((channel) => !qualityChannels.includes(channel)) ||
+      new Set(channels).size !== channels.length) {
+      issue(record.id)('interference_channels');
+    }
+    if (!Number.isSafeInteger(record.from) || !Number.isSafeInteger(record.to) || record.from > record.to) {
+      issue(record.id)('interference_window');
+    }
+    if (!hasRole(state, record.actor, 'controller', record.pool)) issue(record.id)('interference_actor');
+  }
+  for (const supplement of Object.values(state.supplements ?? {})) {
+    const station = own(state.stations, supplement.station);
+    const plan = own(state.plans, supplement.plan);
+    const record = own(state.interferences, supplement.interference);
+    if (!station || !plan || !record || record.station !== supplement.station ||
+      record.pool !== supplement.pool || !plan.cohort.includes(supplement.station)) {
+      issue(supplement.id)('supplement_binding');
+      continue;
+    }
+    if (!Array.isArray(supplement.channels) ||
+      supplement.channels.some((channel) => !record.channels.includes(channel))) {
+      issue(supplement.id)('supplement_channels');
+    }
+    if (supplement.status === 'confirmed') {
+      if (!supplement.confirmation || stamp(supplement.samples) !== supplement.confirmation.proof) {
+        issue(supplement.id)('supplement_proof');
+      }
+      for (const channel of supplement.channels ?? []) {
+        const sample = own(supplement.samples, channel);
+        if (!sample || !sample.passed || interferenceAt(state, supplement.station, channel, sample.observed)) {
+          issue(supplement.id)('supplement_basis');
+        }
+      }
+    } else if (supplement.status !== 'open') {
+      issue(supplement.id)('supplement_state');
+    }
+  }
+  for (const plan of Object.values(state.plans)) {
+    for (const suspension of plan.expansion?.suspensions ?? []) {
+      const record = own(state.interferences, suspension.interference);
+      if (!record || suspension.plan !== plan.id) issue(plan.id)('expansion_suspension');
+      if (suspension.status === 'reapproved' && !suspension.resolution?.actor) {
+        issue(plan.id)('expansion_reapproval');
+      }
+      if (suspension.status === 'active' && !plan.expansion) issue(plan.id)('expansion_suspension');
+    }
+  }
+}
+
 export function inspectState(state, actor) {
   permit(state, actor, 'auditor');
   const issues = [];
@@ -84,6 +141,7 @@ export function inspectState(state, actor) {
     stationIssues(state, station, highest.get(station.id) ?? 0, collect(station.id));
   }
   for (const plan of Object.values(state.plans)) planIssues(state, plan, collect(plan.id));
+  interferenceIssues(state, collect);
   for (const isolation of Object.values(state.isolations)) {
     const station = own(state.stations, isolation.station);
     const current = station?.isolation === isolation.id;

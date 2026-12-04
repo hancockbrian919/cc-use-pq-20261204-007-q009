@@ -70,6 +70,22 @@ export function observation(key, trial, release, channel, seconds, evidenceBody)
   return { kind: 'observe', receipt: evidence(key, 'station', body) };
 }
 
+export function supplementObservation(key, supplement, release, channel, seconds, value, observedSeconds = seconds) {
+  const body = { supplement: supplement.id, station: supplement.station, plan: supplement.plan,
+    trial: supplement.trial, release, nonce: supplement.nonce, channel,
+    observed: at(observedSeconds), evidence: { value } };
+  return { kind: 'supplement-observe', receipt: evidence(key, 'station', body) };
+}
+
+export function interferenceDocument(station, channels, fromSeconds, toSeconds, reason, extra = {}) {
+  return { kind: 'register-interference', station, channels, from: at(fromSeconds), to: at(toSeconds),
+    reason, ...extra };
+}
+
+export function supplementDocument(plan, station, interference, channels, note = '干扰后针对原配置补采') {
+  return { kind: 'start-supplement', plan, station, interference, channels, note };
+}
+
 export function directory(work) {
   const path = mkdtempSync(join(tmpdir(), 'bench-custody-'));
   try { return work(path); } finally { rmSync(path, { force: true, recursive: true }); }
